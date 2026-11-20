@@ -20,6 +20,7 @@
   "section_break_cypo",
   "salary_slip_based_on_timesheet",
   "payroll_frequency",
+  "salary_structure",
   "start_date",
   "end_date",
   "bonus_period_start",
@@ -137,6 +138,15 @@
    "label": "Payroll Frequency",
    "mandatory_depends_on": "eval:doc.salary_slip_based_on_timesheet == 0",
    "options": "\nMonthly\nFortnightly\nBimonthly\nWeekly\nDaily"
+  },
+  {
+   "default": "EOY SS 2026",
+   "description": "13th-month salary structure used for the EOY slips (includes PAYE).",
+   "fieldname": "salary_structure",
+   "fieldtype": "Link",
+   "label": "EOY Salary Structure",
+   "options": "Salary Structure",
+   "reqd": 1
   },
   {
    "fieldname": "start_date",
@@ -390,7 +400,7 @@
    "link_fieldname": "eoy_bonus_payroll_entry"
   }
  ],
- "modified": "2025-12-08 15:47:47.691873",
+ "modified": "2026-11-20 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Payroll",
  "name": "EOY Bonus Payroll Entry",

@@ -2,7 +2,7 @@
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, flt, cint, date_diff, add_months, get_first_day, get_last_day
+from frappe.utils import getdate, flt, cint, date_diff, add_days, add_months, get_first_day, get_last_day
 from frappe.model.document import Document
 from datetime import date
 from hrms.payroll.doctype.payroll_entry.payroll_entry import PayrollEntry, get_end_date, get_employee_list, get_start_end_dates
@@ -18,12 +18,80 @@ class EOYBonusPayrollEntry(Document):
             self.name = f"HR-EOY-{start_year}-{end_year}-{frappe.generate_hash(length=5)}"
     
     def validate(self):
+        self.validate_eoy_salary_structure()
         self.validate_bonus_period()
         self.validate_payroll_dates()
         self.validate_employees()
         self.calculate_bonus_amounts()
         self.calculate_totals()
         
+    # Entries submitted before the salary_structure field existed used this one.
+    LEGACY_EOY_SALARY_STRUCTURE = "EOY SS 2025 v3"
+
+    def get_eoy_salary_structure(self):
+        return self.salary_structure or self.LEGACY_EOY_SALARY_STRUCTURE
+
+    def validate_eoy_salary_structure(self):
+        if not self.salary_structure:
+            frappe.throw(_("Please select the EOY Salary Structure"))
+        docstatus, company = frappe.db.get_value(
+            "Salary Structure", self.salary_structure, ["docstatus", "company"]
+        ) or (None, None)
+        if docstatus != 1:
+            frappe.throw(_("EOY Salary Structure {0} must be submitted").format(self.salary_structure))
+        if company != self.company:
+            frappe.throw(
+                _("EOY Salary Structure {0} does not belong to company {1}").format(
+                    self.salary_structure, self.company
+                )
+            )
+
+    def ensure_eoy_structure_assignment(self, employee, salary_structure):
+        """The slip needs a submitted SSA for the EOY structure on/before start_date.
+
+        The EOY structure is inactive, so this SSA is never picked up by regular
+        payroll. SSAs must not share a from_date with another SSA of the employee,
+        so step back a few days if start_date is taken.
+        """
+        if frappe.db.exists(
+            "Salary Structure Assignment",
+            {
+                "employee": employee,
+                "salary_structure": salary_structure,
+                "from_date": ("<=", self.start_date),
+                "docstatus": 1,
+            },
+        ):
+            return
+
+        joining_date = frappe.db.get_value("Employee", employee, "date_of_joining")
+        from_date = getdate(self.start_date)
+        for _offset in range(15):
+            if joining_date and from_date < getdate(joining_date):
+                break
+            if not frappe.db.exists(
+                "Salary Structure Assignment",
+                {"employee": employee, "from_date": from_date, "docstatus": 1},
+            ):
+                ssa = frappe.new_doc("Salary Structure Assignment")
+                ssa.employee = employee
+                ssa.salary_structure = salary_structure
+                ssa.company = self.company
+                ssa.currency = self.currency
+                ssa.from_date = from_date
+                ssa.base = 0
+                ssa.payroll_payable_account = self.payroll_payable_account
+                ssa.insert(ignore_permissions=True)
+                ssa.submit()
+                return
+            from_date = add_days(from_date, -1)
+
+        frappe.throw(
+            _("Could not create a Salary Structure Assignment for {0} on {1} for employee {2}").format(
+                salary_structure, self.start_date, employee
+            )
+        )
+
     def validate_bonus_period(self):
         """Validate bonus period dates"""
         if getdate(self.bonus_period_start) >= getdate(self.bonus_period_end):
@@ -398,13 +466,11 @@ class EOYBonusPayrollEntry(Document):
     
     @frappe.whitelist()
     def create_salary_slips(self):
-        print("create_salary_slips called")
         """Create 13th month salary slips for all employees"""
         if self.salary_slips_created:
             frappe.throw(_("Salary slips already created for this bonus entry"))
-        
-        # Ensure the payroll entry has the configured Salary Structure Assignment
-        ss = frappe.get_doc("Salary Structure", "EOY SS 2025 v3")
+
+        ss = frappe.get_doc("Salary Structure", self.get_eoy_salary_structure())
 
         created_slips = []
         failed_employees = []
@@ -433,6 +499,7 @@ class EOYBonusPayrollEntry(Document):
                 salary_slip.end_date = self.end_date
                 
                 salary_slip.salary_structure = ss.name
+                self.ensure_eoy_structure_assignment(employee_id, ss.name)
 
                 salary_slip.is_thirteenth_month = 1
 
