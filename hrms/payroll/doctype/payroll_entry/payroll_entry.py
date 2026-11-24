@@ -1257,7 +1257,12 @@ class PayrollEntry(Document):
 		"""Submitted = reviewed. Keep cancelled/draft slips unreviewed.
 
 		Amended drafts keep their restored review flag so Cancel → Amend → resubmit
-		does not drop them back to Not reviewed if the Payroll Entry is opened first.
+		does not drop them back to Not reviewed.
+
+		Do not call this from Salary Slip submit/cancel, or while rendering the
+		Payroll Entry form. Those paths run alongside slip submission, and this
+		UPDATE locks every slip for the payroll entry (InnoDB locks rows it
+		examines). A submit that already holds one of those rows then deadlocks.
 		"""
 		frappe.db.sql(
 			"""
@@ -1403,7 +1408,8 @@ class PayrollEntry(Document):
 	@frappe.whitelist()
 	def get_payslips_for_review(self):
 		self.check_permission("read")
-		self.mark_submitted_slips_reviewed()
+		# Read path only. Slip submit/cancel and Complete own payroll_reviewed.
+		# Rewriting every slip here deadlocks with an in-progress submission.
 		self.refresh_payslips_reviewed_flag()
 
 		slips = frappe.get_all(

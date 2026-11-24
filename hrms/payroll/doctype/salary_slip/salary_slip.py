@@ -982,12 +982,16 @@ class SalarySlip(TransactionBase):
 		self.publish_update()
 
 	def sync_payroll_entry_after_slip_change(self, reopen_if_needed=False):
-		"""Keep Payroll Entry review/complete state in sync after submit/cancel/amend."""
+		"""Keep Payroll Entry review/complete state in sync after submit/cancel.
+
+		This slip already set its own ``payroll_reviewed`` flag. Do not bulk-update
+		sibling slips here: submit holds this row, and a second transaction (another
+		submit, or the Payroll Entry form) updating the same set deadlocks.
+		"""
 		if not self.payroll_entry:
 			return
 
 		pe = frappe.get_doc("Payroll Entry", self.payroll_entry)
-		pe.mark_submitted_slips_reviewed()
 		pe.refresh_payslips_reviewed_flag()
 		if reopen_if_needed:
 			pe.reopen_if_payslips_incomplete()
