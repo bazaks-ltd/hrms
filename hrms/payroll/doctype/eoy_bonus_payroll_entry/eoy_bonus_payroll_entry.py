@@ -325,8 +325,14 @@ class EOYBonusPayrollEntry(Document):
                 joining_date = getdate(joining_date) if joining_date else getdate(self.bonus_period_start)
             # leaving_date = getdate(emp.relieving_date) if emp.relieving_date else None
             
+            # Months as a contractor don't count (Premium Care rule): HR sets
+            # "EOY Bonus Counted From" on staff who were contractors earlier.
+            counted_from = get_eoy_bonus_counted_from(emp.employee)
+
             # Determine effective service period within bonus period
             service_start = max(joining_date, getdate(self.bonus_period_start))
+            if counted_from:
+                service_start = max(service_start, counted_from)
             # TODO: consider relieving date
             service_end = getdate(self.bonus_period_end)
             
@@ -384,6 +390,8 @@ class EOYBonusPayrollEntry(Document):
                             slip_name = s.get("name")
                             if not slip_name:
                                 continue
+                            if counted_from and not slip_counts_for_eoy(s, counted_from):
+                                continue  # paid while still a contractor
                             slip_total = 0
                             for component in eoy_components:
                                 amt = frappe.db.get_value(
@@ -617,3 +625,20 @@ class EOYBonusPayrollEntry(Document):
     def before_save(self):
         """Actions before saving"""
         self.number_of_employees = len(self.employees) if self.employees else 0
+
+def get_eoy_bonus_counted_from(employee):
+	"""Date from which an ex-contractor's service counts for the EOY bonus, or None."""
+	if not frappe.get_meta("Employee").has_field("eoy_bonus_counted_from"):
+		return None
+	value = frappe.db.get_value("Employee", employee, "eoy_bonus_counted_from")
+	return getdate(value) if value else None
+
+
+def slip_counts_for_eoy(slip, counted_from):
+	"""A salary slip counts unless it ended before the employee stopped being a contractor.
+
+	Payroll periods run e.g. 21st to 20th, so the period in which someone became an
+	employee counts; earlier periods (paid as a contractor) don't.
+	"""
+	end_date = slip.get("end_date") or frappe.db.get_value("Salary Slip", slip.get("name"), "end_date")
+	return bool(end_date) and getdate(end_date) >= counted_from
