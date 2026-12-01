@@ -17,7 +17,20 @@
 			margin-top: 6px;
 			margin-bottom: 0;
 		}
+		.payroll-payslips-review .payroll-select-col {
+			width: 28px;
+			text-align: center;
+		}
+		.payroll-payslips-review .payroll-bulk-bar {
+			margin-top: 8px;
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			flex-wrap: wrap;
+		}
 	</style>
+
+	{% var can_bulk_edit = can_edit_mode_of_payment && !submitted_bank; %}
 
 	{% if draft_count %}
 	<div class="form-message orange" style="margin-bottom: 12px;">
@@ -88,11 +101,25 @@
 			</button>
 		</div>
 		<p class="help-block text-muted payroll-payslips-search-hint"></p>
+		{% if can_bulk_edit %}
+		<div class="payroll-bulk-bar">
+			<span class="text-muted payroll-selected-count">{{ __("0 selected") }}</span>
+			<button type="button" class="btn btn-xs btn-default payroll-change-selected-mop-btn" disabled>
+				{{ __("Change Mode of Payment for Selected") }}
+			</button>
+		</div>
+		{% } %}
 	</div>
 
 	<table class="table table-bordered table-hover small">
 		<thead>
 			<tr>
+				{% if can_bulk_edit %}
+				<th class="payroll-select-col">
+					<input type="checkbox" class="payroll-select-all"
+						title="{{ __("Select all shown") }}" />
+				</th>
+				{% } %}
 				<th>{{ __("Salary Slip") }}</th>
 				<th>{{ __("Employee") }}</th>
 				<th class="text-right">{{ __("Net Pay") }}</th>
@@ -110,6 +137,13 @@
 				data-employee="{{ slip.employee || '' }}"
 				data-employee-name="{{ slip.employee_name || '' }}"
 				data-mode-of-payment="{{ slip.mode_of_payment || '' }}">
+				{% if can_bulk_edit %}
+				<td class="payroll-select-col">
+					{% if slip.docstatus === 1 %}
+					<input type="checkbox" class="payroll-select-slip" data-salary-slip="{{ slip.name }}" />
+					{% } %}
+				</td>
+				{% } %}
 				<td>
 					<a href="/app/salary-slip/{{ slip.name }}">{{ slip.name }}</a>
 				</td>

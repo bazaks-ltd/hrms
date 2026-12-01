@@ -212,19 +212,61 @@ frappe.ui.form.on("Payroll Entry", {
 					return;
 				}
 				const data = r.message;
+				const $wrapper = frm.fields_dict.payslips_review_html.$wrapper;
+				// Keep the user's place: re-rendering after an Update (frm.reload_doc)
+				// used to reset the search, the Mode of Payment filter and the scroll.
+				const state = frm.events.get_payslips_review_state(frm, $wrapper);
 				frm._payroll_modes_of_payment = data.modes_of_payment || [];
-				frm.fields_dict.payslips_review_html.$wrapper.html(
-					frappe.render_template("payroll_payslips_review", data)
-				);
+				$wrapper.html(frappe.render_template("payroll_payslips_review", data));
 				frm.events.bind_payslips_review_events(frm);
+				frm.events.restore_payslips_review_state(frm, $wrapper, state);
 			},
 		});
+	},
+
+	get_payslips_review_state: function (frm, $wrap) {
+		const $input = $wrap.find(".payroll-employee-search-input");
+		if (!$input.length) {
+			return frm._payslips_review_state || null;
+		}
+		return {
+			search: $input.val() || "",
+			mode_of_payment: ($wrap.find(".payroll-mop-filter .active").data("mode-of-payment") || "") + "",
+			scroll_top: window.scrollY,
+		};
+	},
+
+	restore_payslips_review_state: function (frm, $wrap, state) {
+		frm._payslips_review_state = null;
+		if (!state || (!state.search && !state.mode_of_payment)) {
+			return;
+		}
+		const $input = $wrap.find(".payroll-employee-search-input");
+		$input.val(state.search);
+		const $mop_button = $wrap.find(".payroll-mop-filter button").filter(function () {
+			return ($(this).data("mode-of-payment") || "") + "" === state.mode_of_payment;
+		});
+		if ($mop_button.length) {
+			$wrap.find(".payroll-mop-filter button").removeClass("active");
+			$mop_button.addClass("active");
+		}
+		$input.trigger("input.payrollPayslipsFilter");
+		if (state.scroll_top) {
+			setTimeout(() => window.scrollTo(0, state.scroll_top), 0);
+		}
+	},
+
+	reload_keeping_payslips_state: function (frm) {
+		const $wrap = frm.fields_dict.payslips_review_html.$wrapper;
+		frm._payslips_review_state = frm.events.get_payslips_review_state(frm, $wrap);
+		frm.reload_doc();
 	},
 
 	bind_payslips_review_events: function (frm) {
 		const $wrap = frm.fields_dict.payslips_review_html.$wrapper;
 
 		frm.events.bind_payslips_search_filters(frm, $wrap);
+		frm.events.bind_payslips_selection(frm, $wrap);
 
 		$wrap.find(".payroll-use-cheque-btn").off("click").on("click", function () {
 			frappe.call({
@@ -233,7 +275,7 @@ frappe.ui.form.on("Payroll Entry", {
 				args: { use_cheque: 1 },
 				freeze: true,
 				callback: function () {
-					frm.reload_doc();
+					frm.events.reload_keeping_payslips_state(frm);
 				},
 			});
 		});
@@ -246,7 +288,7 @@ frappe.ui.form.on("Payroll Entry", {
 					args: { payment_account: payment_account, use_cheque: 0 },
 					freeze: true,
 					callback: function () {
-						frm.reload_doc();
+						frm.events.reload_keeping_payslips_state(frm);
 					},
 				});
 			});
@@ -260,7 +302,7 @@ frappe.ui.form.on("Payroll Entry", {
 					args: { mode_of_payment: mode_of_payment },
 					freeze: true,
 					callback: function () {
-						frm.reload_doc();
+						frm.events.reload_keeping_payslips_state(frm);
 					},
 				});
 			}, __("Change All Modes of Payment"));
@@ -277,7 +319,7 @@ frappe.ui.form.on("Payroll Entry", {
 						args: { bank_entry_reference_no: reference_no },
 						freeze: true,
 						callback: function () {
-							frm.reload_doc();
+							frm.events.reload_keeping_payslips_state(frm);
 						},
 					});
 				},
@@ -305,7 +347,7 @@ frappe.ui.form.on("Payroll Entry", {
 							},
 							freeze: true,
 							callback: function () {
-								frm.reload_doc();
+								frm.events.reload_keeping_payslips_state(frm);
 							},
 						});
 					},
@@ -333,7 +375,7 @@ frappe.ui.form.on("Payroll Entry", {
 							},
 							freeze: true,
 							callback: function () {
-								frm.reload_doc();
+								frm.events.reload_keeping_payslips_state(frm);
 							},
 						});
 					},
@@ -354,7 +396,7 @@ frappe.ui.form.on("Payroll Entry", {
 						freeze: true,
 						freeze_message: __("Creating Journal Entries..."),
 						callback: function (r) {
-							frm.reload_doc();
+							frm.events.reload_keeping_payslips_state(frm);
 							if (r.message && !r.message.queued) {
 								frappe.set_route("List", "Journal Entry", {
 									"Journal Entry Account.reference_name": frm.doc.name,
@@ -395,8 +437,12 @@ frappe.ui.form.on("Payroll Entry", {
 				$r.toggle(match);
 				if (match) {
 					visible += 1;
+				} else {
+					// Never act on rows the user can't see.
+					$r.find(".payroll-select-slip").prop("checked", false);
 				}
 			});
+			$wrap.trigger("payroll-selection-changed");
 
 			if (!q && !mop) {
 				$hint.text("");
@@ -426,6 +472,79 @@ frappe.ui.form.on("Payroll Entry", {
 				$(this).addClass("active");
 				apply_payslips_filters();
 			});
+	},
+
+	bind_payslips_selection: function (frm, $wrap) {
+		const $button = $wrap.find(".payroll-change-selected-mop-btn");
+		if (!$button.length) {
+			return;
+		}
+		const $count = $wrap.find(".payroll-selected-count");
+		const $select_all = $wrap.find(".payroll-select-all");
+
+		function selected_slips() {
+			return $wrap
+				.find(".payroll-select-slip:checked")
+				.map(function () {
+					return $(this).data("salary-slip");
+				})
+				.get();
+		}
+
+		function update_selection() {
+			const selected = selected_slips().length;
+			const $visible = $wrap.find("tr.payroll-payslip-row:visible .payroll-select-slip");
+			$count.text(__("{0} selected", [selected]));
+			$button.prop("disabled", !selected);
+			$select_all.prop(
+				"checked",
+				$visible.length > 0 && $visible.filter(":checked").length === $visible.length
+			);
+		}
+
+		$wrap.off("payroll-selection-changed").on("payroll-selection-changed", update_selection);
+		$wrap.find(".payroll-select-slip").off("change").on("change", update_selection);
+		$select_all.off("change").on("change", function () {
+			const checked = $(this).prop("checked");
+			$wrap
+				.find("tr.payroll-payslip-row:visible .payroll-select-slip")
+				.prop("checked", checked);
+			update_selection();
+		});
+
+		$button.off("click").on("click", function () {
+			const salary_slips = selected_slips();
+			if (!salary_slips.length) {
+				return;
+			}
+			frm.events.prompt_mode_of_payment(
+				frm,
+				null,
+				function (mode_of_payment) {
+					frappe.call({
+						doc: frm.doc,
+						method: "set_selected_salary_slip_mode_of_payment",
+						args: { salary_slips: salary_slips, mode_of_payment: mode_of_payment },
+						freeze: true,
+						callback: function (r) {
+							if (r.message) {
+								frappe.show_alert({
+									message: __("Mode of Payment set to {0} on {1} payslip(s)", [
+										r.message.mode_of_payment,
+										r.message.count,
+									]),
+									indicator: "green",
+								});
+							}
+							frm.events.reload_keeping_payslips_state(frm);
+						},
+					});
+				},
+				__("Change Mode of Payment for {0} Selected Payslip(s)", [salary_slips.length])
+			);
+		});
+
+		update_selection();
 	},
 
 	prompt_payment_account: function (frm, default_account, callback) {

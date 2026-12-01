@@ -1516,6 +1516,37 @@ class PayrollEntry(Document):
 		return {"mode_of_payment": mode_of_payment, "count": len(slips)}
 
 	@frappe.whitelist()
+	def set_selected_salary_slip_mode_of_payment(self, salary_slips, mode_of_payment):
+		"""Set one Mode of Payment on the payslips ticked in the Payslips tab."""
+		self.check_permission("write")
+		self.validate_payment_editable()
+		if not self.payment_account:
+			frappe.throw(_("Set Payment Account on Payroll Entry before assigning Mode of Payment"))
+
+		salary_slips = frappe.parse_json(salary_slips) if isinstance(salary_slips, str) else salary_slips
+		salary_slips = list(dict.fromkeys(salary_slips or []))
+		if not salary_slips:
+			frappe.throw(_("Select at least one Salary Slip"))
+
+		slips = frappe.get_all(
+			"Salary Slip",
+			filters={"name": ("in", salary_slips)},
+			fields=["name", "payroll_entry", "docstatus"],
+		)
+		found = {slip.name: slip for slip in slips}
+		for name in salary_slips:
+			slip = found.get(name)
+			if not slip or slip.payroll_entry != self.name:
+				frappe.throw(_("Salary Slip {0} does not belong to this Payroll Entry").format(name))
+			if slip.docstatus != 1:
+				frappe.throw(_("Only submitted Salary Slips can be updated"))
+
+		mode_of_payment = self.resolve_mode_of_payment(mode_of_payment)
+		for name in salary_slips:
+			frappe.db.set_value("Salary Slip", name, "mode_of_payment", mode_of_payment)
+		return {"mode_of_payment": mode_of_payment, "count": len(salary_slips)}
+
+	@frappe.whitelist()
 	def set_bank_entry_reference_no(self, bank_entry_reference_no=None):
 		self.check_permission("write")
 		self.validate_payment_editable()
