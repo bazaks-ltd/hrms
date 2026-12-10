@@ -157,7 +157,7 @@ frappe.ui.form.on("EOY Bonus Payroll Entry", {
 				frm.add_custom_button(__("Submit Salary Slips"), () => submit_salary_slip(frm)).addClass("btn-primary");
 				return;
 			}
-			if (!s.submitted_slips) return;
+			if (!s.submitted_slips || s.booked_by_hand) return;
 			if (!s.accrual) {
 				frm.add_custom_button(__("Create Journal Entry"), () => {
 					frm.call({ doc: frm.doc, method: "submit_journal_entry", freeze: true, freeze_message: __("Creating Journal Entry...") })

@@ -581,6 +581,12 @@ class EOYBonusPayrollEntry(Document):
     
     # ---- after the slips are created: submit them, book the bonus, pay it ----
 
+    # Bonus runs before this date were booked by hand: never book them a second time.
+    BOOKING_FROM = "2026-12-01"
+
+    def _booked_by_hand(self):
+        return getdate(self.posting_date) < getdate(self.BOOKING_FROM)
+
     def _eoy_slips(self, docstatus):
         return frappe.get_all(
             "Salary Slip", filters={"eoy_bonus_payroll_entry": self.name, "docstatus": docstatus}, pluck="name"
@@ -611,6 +617,7 @@ class EOYBonusPayrollEntry(Document):
             "submitted_slips": len(self._eoy_slips(1)),
             "accrual": self._eoy_journal("accrual"),
             "payment": self._eoy_journal("payment"),
+            "booked_by_hand": self._booked_by_hand(),
         }
 
     def _eoy_totals(self):
@@ -664,6 +671,8 @@ class EOYBonusPayrollEntry(Document):
         Dr EOY Bonus, Dr CSG (employer) / Cr Accrued PAYE, Cr Accrued CSG, Cr Salary Control."""
         self.check_permission("read")
         frappe.has_permission("Journal Entry", "create", throw=True)
+        if self._booked_by_hand():
+            frappe.throw(_("This earlier bonus run was booked by hand; no journal entry is made from it."))
         if self._eoy_slips(0):
             frappe.throw(_("Some salary slips are still in draft. Submit them all first."))
         existing = self._eoy_journal("accrual")
