@@ -391,7 +391,8 @@ class EOYBonusPayrollEntry(Document):
                         eoy_components = [
                             "Basic", "Overtime 1.5x", "Overtime 2.0", "Overtime 3x",
                             "Coordinator Allowance", "On Call Allowance", "Night Shift Allowance",
-                            "Food Allowance", "Home Allowance", "Other Taxable Allowance", "Productivity Bonus", "Salary Adjustment"
+                            "Food Allowance", "Home Allowance", "Other Taxable Allowance", "Productivity Bonus", "Salary Adjustment",
+                            "Leave Encashment"  # earned in the year; the bonus slip itself does not pay it again
                         ]
 
                         for s in emoluments_data.get("salary_slips", []):
