@@ -1503,7 +1503,8 @@ class SalarySlip(TransactionBase):
 			{
 				"employee": self.employee,
 				"salary_structure": self.salary_structure,
-				"from_date": ("<=", self.actual_start_date),
+				# the EOY assignment of someone who joined during the year is dated after their joining date
+				"from_date": ("<=", self.end_date if self.get("is_thirteenth_month") else self.actual_start_date),
 				"docstatus": 1,
 			},
 			"*",
