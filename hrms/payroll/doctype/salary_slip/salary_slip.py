@@ -2003,6 +2003,12 @@ class SalarySlip(TransactionBase):
 						self.update_component_row(frappe._dict(last_benefit.struct_row), amount, "earnings")
 
 	def add_additional_salary_components(self, component_type):
+		if self.get("is_thirteenth_month"):
+			# The bonus slip covers a whole year, so every one-off in it (leave encashment, etc.)
+			# was already paid on a monthly slip: never pay it again, and drop it from older drafts.
+			self.set(component_type, [row for row in self.get(component_type) if not row.additional_salary])
+			return
+
 		additional_salaries = get_additional_salaries(
 			self.employee, self.start_date, self.end_date, component_type
 		)

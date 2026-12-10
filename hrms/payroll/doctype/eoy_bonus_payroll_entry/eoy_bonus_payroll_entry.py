@@ -420,6 +420,10 @@ class EOYBonusPayrollEntry(Document):
 
                         unpaid_leave_deduction = (1/12) * unpaid_leave_total
                         emp.bonus_base = ((1/12) * earnings_total) - unpaid_leave_deduction
+
+                        basic = get_latest_basic(emp.employee, self.bonus_period_start, self.bonus_period_end)
+                        if basic > EOY_GRATUITY_BASIC_ABOVE:
+                            emp.bonus_base = eoy_gratuity_amount(basic, service_days) - unpaid_leave_deduction
                     else:
                         emp.bonus_base = 0
                 else:
@@ -796,6 +800,31 @@ def get_eoy_bonus_counted_from(employee):
 		return None
 	value = frappe.db.get_value("Employee", employee, "eoy_bonus_counted_from")
 	return getdate(value) if value else None
+
+
+# Above this monthly basic salary the End of the Year Gratuity Act 2001 applies instead of the
+# Workers' Rights Act: December basic x months worked / 12, no overtime or allowances.
+EOY_GRATUITY_BASIC_ABOVE = 100000
+
+
+def eoy_gratuity_amount(basic, service_days):
+	"""Pure: basic salary x whole months worked (12 at most) / 12."""
+	months = min(12, max(0, round(flt(service_days) / 30.44)))
+	return flt(basic) * months / 12
+
+
+def get_latest_basic(employee, start_date, end_date):
+	"""Basic on the employee's latest submitted monthly slip of the period."""
+	rows = frappe.db.sql(
+		"""SELECT sd.amount FROM `tabSalary Slip` ss
+		   JOIN `tabSalary Detail` sd ON sd.parent = ss.name AND sd.parentfield = 'earnings'
+		   WHERE ss.employee = %s AND ss.docstatus = 1 AND IFNULL(ss.is_thirteenth_month, 0) = 0
+		     AND ss.start_date >= %s AND ss.end_date <= %s
+		     AND sd.salary_component = 'Basic' AND sd.amount > 0
+		   ORDER BY ss.end_date DESC LIMIT 1""",
+		(employee, start_date, end_date),
+	)
+	return flt(rows[0][0]) if rows else 0
 
 
 def slip_counts_for_eoy(slip, counted_from):
