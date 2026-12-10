@@ -585,7 +585,10 @@ class EOYBonusPayrollEntry(Document):
         if not self.salary_slips_created:
             frappe.throw(_("Please create salary slips first"))
         
-        salary_slips = [emp.salary_slip for emp in self.employees if emp.salary_slip]
+        # the rows do not store their slip: find the drafts by the link on the slip itself
+        salary_slips = frappe.get_all(
+            "Salary Slip", filters={"eoy_bonus_payroll_entry": self.name, "docstatus": 0}, pluck="name"
+        )
         submitted_count = 0
         failed_submissions = []
         
