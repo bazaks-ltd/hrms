@@ -142,100 +142,38 @@ frappe.ui.form.on("EOY Bonus Payroll Entry", {
 	},
 
 	add_context_buttons: function (frm) {
-		if (
-			frm.doc.salary_slips_submitted ||
-			(frm.doc.__onload && frm.doc.__onload.submitted_ss)
-		) {
-			if (!frm.doc.__onload.submitted_je) {
-				frm.events.add_submit_journal_entry_btn(frm);
-			} else {
-				frm.events.add_bank_entry_button(frm);
-				frm.events.add_submit_mra_button(frm);
+		if (!cint(frm.doc.salary_slips_created)) {
+			if (frm.doc.status === "Failed") {
+				frm.add_custom_button(__("Create Salary Slips"), function () {
+					frm.trigger("create_salary_slips");
+				}).addClass("btn-primary");
 			}
-			frm.events.add_email_slips_btn(frm);
-		} else if (!frm.doc.salary_slips_created && frm.doc.status === "Failed") {
-			frm.add_custom_button(__("Create Salary Slips"), function () {
-				frm.trigger("create_salary_slips");
-			}).addClass("btn-primary");
-		}
-	},
-
-	add_bank_entry_button: function (frm) {
-		if (frm.doc.submitted_bank) {
 			return;
 		}
-		frm.add_custom_button(__("Make Bank Entry"), function () {
-			make_bank_entry(frm);
-		}).addClass("btn-primary");
+		frm.call("get_eoy_actions").then(({ message: s }) => {
+			if (!s) return;
+			const open_je = (je) => frappe.set_route("Form", "Journal Entry", je.name);
+			if (s.draft_slips) {
+				frm.add_custom_button(__("Submit Salary Slips"), () => submit_salary_slip(frm)).addClass("btn-primary");
+				return;
+			}
+			if (!s.submitted_slips) return;
+			if (!s.accrual) {
+				frm.add_custom_button(__("Create Journal Entry"), () => {
+					frm.call({ doc: frm.doc, method: "submit_journal_entry", freeze: true, freeze_message: __("Creating Journal Entry...") })
+						.then(({ message }) => message && open_je({ name: message }));
+				}).addClass("btn-primary");
+				return;
+			}
+			frm.add_custom_button(__("View Journal Entry"), () => open_je(s.accrual));
+			if (s.payment) {
+				frm.add_custom_button(__("View Bank Entry"), () => open_je(s.payment));
+			} else if (s.accrual.docstatus === 1) {
+				frm.add_custom_button(__("Make Bank Entry"), () => make_bank_entry(frm)).addClass("btn-primary");
+			}
+		});
 	},
 
-	add_submit_mra_button: function (frm) {
-		if (frm.doc.submitted_mra) {
-			return;
-		}
-		frm.add_custom_button(__("Submit MRA"), function () {
-			frappe.call({
-				method: "run_doc_method",
-				args: {
-					method: "submit_mra",
-					dt: "EOY Bonus Payroll Entry",
-					dn: frm.doc.name,
-				},
-				callback: function () {
-					frappe.set_route("List", "Journal Entry", {
-						"Journal Entry Account.reference_name": frm.doc.name,
-					});
-				},
-				freeze: true,
-				freeze_message: __("Creating Payment Entries......"),
-			});
-		}).addClass("btn-primary");
-	},
-
-	add_submit_journal_entry_btn: function (frm) {
-		if (frm.doc.submitted_mra) {
-			return;
-		}
-		frm.add_custom_button(__("Create Journal Entry"), function () {
-			frappe.call({
-				method: "run_doc_method",
-				args: {
-					method: "submit_journal_entry",
-					dt: "EOY Bonus Payroll Entry",
-					dn: frm.doc.name,
-				},
-				callback: function () {
-					frappe.set_route("List", "Journal Entry", {
-						"Journal Entry Account.reference_name": frm.doc.name,
-					});
-				},
-				freeze: true,
-				freeze_message: __("Creating Journal Entries......"),
-			});
-		}).addClass("btn-primary");
-	},
-
-	add_email_slips_btn: function (frm) {
-		frm.add_custom_button(__("Email Slips"), function () {
-			frappe.call({
-				method: "run_doc_method",
-				args: {
-					method: "email_slips",
-					dt: "EOY Bonus Payroll Entry",
-					dn: frm.doc.name,
-				},
-				callback: function () {
-					// frappe.set_route("List", "Journal Entry", {
-					// 	"Journal Entry Account.reference_name": frm.doc.name,
-					// });
-
-					frappe.dom.unfreeze();
-				},
-				freeze: true,
-				freeze_message: __("Emailing Slips ......"),
-			});
-		}).addClass("btn-primary");
-	},
 
 	setup: function (frm) {
 		frm.add_fetch("company", "cost_center", "cost_center");
@@ -465,7 +403,7 @@ frappe.ui.form.on("EOY Bonus Payroll Entry", {
 const submit_salary_slip = function (frm) {
 	frappe.confirm(
 		__(
-			"This will submit Salary Slips and create accrual Journal Entry. Do you want to proceed?"
+			"Submit all draft salary slips of this bonus run?"
 		),
 		function () {
 			frappe.call({
@@ -473,7 +411,7 @@ const submit_salary_slip = function (frm) {
 				args: {},
 				doc: frm.doc,
 				freeze: true,
-				freeze_message: __("Submitting Salary Slips and creating Journal Entry..."),
+				freeze_message: __("Submitting Salary Slips..."),
 			});
 		},
 		function () {
@@ -486,27 +424,25 @@ const submit_salary_slip = function (frm) {
 };
 
 let make_bank_entry = function (frm) {
-	var doc = frm.doc;
-	if (doc.payment_account) {
-		return frappe.call({
-			method: "run_doc_method",
-			args: {
-				method: "make_bank_entry",
-				dt: "Payroll Entry",
-				dn: frm.doc.name,
+	frappe.prompt(
+		[
+			{
+				fieldname: "bank_account",
+				fieldtype: "Link",
+				options: "Account",
+				label: __("Pay from bank account"),
+				reqd: 1,
+				default: frm.doc.payment_account,
+				get_query: () => ({ filters: { company: frm.doc.company, account_type: "Bank", is_group: 0 } }),
 			},
-			callback: function () {
-				frappe.set_route("List", "Journal Entry", {
-					"Journal Entry Account.reference_name": frm.doc.name,
-				});
-			},
-			freeze: true,
-			freeze_message: __("Creating Payment Entries......"),
-		});
-	} else {
-		frappe.msgprint(__("Payment Account is mandatory"));
-		frm.scroll_to_field("payment_account");
-	}
+		],
+		(v) => {
+			frm.call({ doc: frm.doc, method: "make_bank_entry", args: { bank_account: v.bank_account }, freeze: true, freeze_message: __("Creating Bank Entry...") })
+				.then(({ message }) => message && frappe.set_route("Form", "Journal Entry", message));
+		},
+		__("Make Bank Entry"),
+		__("Create")
+	);
 };
 
 let render_employee_attendance = function (frm, data) {

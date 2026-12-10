@@ -579,35 +579,174 @@ class EOYBonusPayrollEntry(Document):
         frappe.msgprint(_("Created {0} 13th month salary slips").format(len(created_slips)))
         return created_slips
     
+    # ---- after the slips are created: submit them, book the bonus, pay it ----
+
+    def _eoy_slips(self, docstatus):
+        return frappe.get_all(
+            "Salary Slip", filters={"eoy_bonus_payroll_entry": self.name, "docstatus": docstatus}, pluck="name"
+        )
+
+    def _eoy_journal(self, kind):
+        """The accrual or payment Journal Entry of this bonus run (draft or submitted), if any."""
+        return frappe.db.get_value(
+            "Journal Entry",
+            {"user_remark": ("like", f"EOY {kind} {self.name}:%"), "docstatus": ("<", 2)},
+            ["name", "docstatus"],
+            as_dict=True,
+        )
+
+    def _eoy_account(self, account_name):
+        account = frappe.db.get_value(
+            "Account", {"company": self.company, "account_name": account_name, "is_group": 0}, "name"
+        )
+        if not account:
+            frappe.throw(_("Account '{0}' was not found in {1}").format(account_name, self.company))
+        return account
+
+    @frappe.whitelist()
+    def get_eoy_actions(self):
+        self.check_permission("read")
+        return {
+            "draft_slips": len(self._eoy_slips(0)),
+            "submitted_slips": len(self._eoy_slips(1)),
+            "accrual": self._eoy_journal("accrual"),
+            "payment": self._eoy_journal("payment"),
+        }
+
+    def _eoy_totals(self):
+        slips = self._eoy_slips(1)
+        if not slips:
+            frappe.throw(_("Submit the salary slips first"))
+        gross = employer_csg = employee_csg = paye = 0.0
+        unknown = set()
+        for row in frappe.db.sql(
+            """
+            select parentfield, salary_component, do_not_include_in_total, sum(amount) as amount
+            from `tabSalary Detail` where parent in %(slips)s and parenttype = 'Salary Slip'
+            group by parentfield, salary_component, do_not_include_in_total
+            """,
+            {"slips": slips},
+            as_dict=True,
+        ):
+            amount = flt(row.amount)
+            if not amount:
+                continue
+            if row.salary_component == "CSG (ER)":
+                employer_csg += amount
+            elif row.parentfield == "earnings" and not row.do_not_include_in_total:
+                gross += amount
+            elif row.parentfield == "deductions" and row.salary_component == "CSG (EE)":
+                employee_csg += amount
+            elif row.parentfield == "deductions" and row.salary_component == "PAYE":
+                paye += amount
+            else:
+                unknown.add(row.salary_component)
+        if unknown:
+            frappe.throw(
+                _("These components on the bonus slips have no account rule yet: {0}").format(", ".join(sorted(unknown)))
+            )
+        net = flt(sum(flt(n) for n in frappe.get_all("Salary Slip", filters={"name": ("in", slips)}, pluck="net_pay")), 2)
+        totals = frappe._dict(
+            slips=len(slips),
+            gross=flt(gross, 2),
+            employer_csg=flt(employer_csg, 2),
+            employee_csg=flt(employee_csg, 2),
+            paye=flt(paye, 2),
+            net=net,
+        )
+        if abs(totals.gross - totals.employee_csg - totals.paye - totals.net) > 0.05:
+            frappe.throw(_("The slips do not balance: gross less deductions is not the net pay"))
+        return totals
+
+    @frappe.whitelist()
+    def submit_journal_entry(self):
+        """Book the bonus (draft, for Accounts to check and submit):
+        Dr EOY Bonus, Dr CSG (employer) / Cr Accrued PAYE, Cr Accrued CSG, Cr Salary Control."""
+        self.check_permission("read")
+        frappe.has_permission("Journal Entry", "create", throw=True)
+        if self._eoy_slips(0):
+            frappe.throw(_("Some salary slips are still in draft. Submit them all first."))
+        existing = self._eoy_journal("accrual")
+        if existing:
+            frappe.throw(_("The journal entry already exists: {0}").format(existing.name))
+        t = self._eoy_totals()
+
+        je = frappe.new_doc("Journal Entry")
+        je.voucher_type = "Journal Entry"
+        je.company = self.company
+        je.posting_date = self.posting_date
+        je.user_remark = f"EOY accrual {self.name}: end of year bonus, {t.slips} salary slips"
+        lines = [
+            (self._eoy_account("EOY Bonus"), t.gross, 0),
+            (self._eoy_account("CSG"), t.employer_csg, 0),
+            (self._eoy_account("Accrued - PAYE"), 0, t.paye),
+            (self._eoy_account("Accrued - CSG"), 0, flt(t.employee_csg + t.employer_csg, 2)),
+            (self.payroll_payable_account, 0, t.net),
+        ]
+        for account, debit, credit in lines:
+            if debit or credit:
+                je.append(
+                    "accounts",
+                    {
+                        "account": account,
+                        "debit_in_account_currency": debit,
+                        "credit_in_account_currency": credit,
+                        "cost_center": self.cost_center,
+                    },
+                )
+        je.insert()
+        frappe.msgprint(_("Draft Journal Entry {0} created. Check it and submit it.").format(je.name))
+        return je.name
+
+    @frappe.whitelist()
+    def make_bank_entry(self, bank_account=None):
+        """Pay the bonus (draft): Dr Salary Control / Cr bank."""
+        self.check_permission("read")
+        frappe.has_permission("Journal Entry", "create", throw=True)
+        accrual = self._eoy_journal("accrual")
+        if not accrual or accrual.docstatus != 1:
+            frappe.throw(_("Submit the bonus journal entry first"))
+        existing = self._eoy_journal("payment")
+        if existing:
+            frappe.throw(_("The bank entry already exists: {0}").format(existing.name))
+        bank = frappe.db.get_value("Account", bank_account, ["company", "account_type", "is_group"], as_dict=True)
+        if not bank or bank.company != self.company or bank.account_type not in ("Bank", "Cash") or bank.is_group:
+            frappe.throw(_("Choose a bank account of {0}").format(self.company))
+        net = self._eoy_totals().net
+
+        je = frappe.new_doc("Journal Entry")
+        je.voucher_type = "Bank Entry"
+        je.company = self.company
+        je.posting_date = self.posting_date
+        je.cheque_no = self.name
+        je.cheque_date = self.posting_date
+        je.user_remark = f"EOY payment {self.name}: end of year bonus paid"
+        je.append(
+            "accounts",
+            {"account": self.payroll_payable_account, "debit_in_account_currency": net, "cost_center": self.cost_center},
+        )
+        je.append("accounts", {"account": bank_account, "credit_in_account_currency": net, "cost_center": self.cost_center})
+        je.insert()
+        frappe.msgprint(_("Draft Bank Entry {0} created. Check it and submit it.").format(je.name))
+        return je.name
+
     @frappe.whitelist()
     def submit_salary_slips(self):
-        """Submit all created salary slips"""
-        if not self.salary_slips_created:
-            frappe.throw(_("Please create salary slips first"))
-        
-        # the rows do not store their slip: find the drafts by the link on the slip itself
-        salary_slips = frappe.get_all(
-            "Salary Slip", filters={"eoy_bonus_payroll_entry": self.name, "docstatus": 0}, pluck="name"
+        """Submit the draft slips in the background; the result is written on the entry."""
+        self.check_permission("submit")
+        drafts = self._eoy_slips(0)
+        if not drafts:
+            frappe.throw(_("There are no draft salary slips to submit"))
+        frappe.enqueue(
+            "hrms.payroll.doctype.eoy_bonus_payroll_entry.eoy_bonus_payroll_entry.submit_eoy_slips",
+            queue="long",
+            timeout=3600,
+            entry=self.name,
         )
-        submitted_count = 0
-        failed_submissions = []
-        
-        for slip_name in salary_slips:
-            try:
-                slip = frappe.get_doc("Salary Slip", slip_name)
-                if slip.docstatus == 0:
-                    slip.submit()
-                    submitted_count += 1
-            except Exception as e:
-                failed_submissions.append(f"{slip_name}: {str(e)}")
-                continue
-        
-        if failed_submissions:
-            error_msg = _("Failed to submit salary slips:\n") + "\n".join(failed_submissions)
-            frappe.throw(error_msg)
-        
-        frappe.msgprint(_("Submitted {0} salary slips").format(submitted_count))
-    
+        frappe.msgprint(
+            _("Submitting {0} salary slips. Reload in a few minutes; the result appears in the comments below.").format(len(drafts))
+        )
+
     def on_submit(self):
         """Actions on document submission"""
         if not self.employees:
@@ -658,3 +797,22 @@ def slip_counts_for_eoy(slip, counted_from):
 	"""
 	end_date = slip.get("end_date") or frappe.db.get_value("Salary Slip", slip.get("name"), "end_date")
 	return bool(end_date) and getdate(end_date) >= counted_from
+
+
+def submit_eoy_slips(entry):
+    """Submit each draft EOY slip; keep the ones that work and say which did not."""
+    done, failed = 0, []
+    for name in frappe.get_all("Salary Slip", filters={"eoy_bonus_payroll_entry": entry, "docstatus": 0}, pluck="name"):
+        try:
+            frappe.get_doc("Salary Slip", name).submit()
+            frappe.db.commit()
+            done += 1
+        except Exception as e:
+            frappe.db.rollback()
+            frappe.log_error(title=f"EOY slip submit failed: {name}")
+            failed.append(f"{name}: {e}")
+    message = _("Submitted {0} salary slips.").format(done)
+    if failed:
+        message += "<br>" + _("{0} could not be submitted:").format(len(failed)) + "<br>" + "<br>".join(failed[:30])
+    frappe.get_doc("EOY Bonus Payroll Entry", entry).add_comment("Info", message)
+    frappe.db.commit()
