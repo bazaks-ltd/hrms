@@ -2914,13 +2914,15 @@ class SalarySlip(TransactionBase):
 				"period_totals": {"gross_pay": 0, "total_deduction": 0, "net_pay": 0},
 			}
 
-		# end_date in range — mid-month cycles may start before period_start
+		# every slip that overlaps the period: mid-month cycles may start before period_start, and a
+		# last cycle stretched past period_end (e.g. 21 Oct - 30 Nov) still holds pay of the period
 		salary_slips = frappe.get_list(
 			"Salary Slip",
 			fields=["name", "start_date", "end_date", "gross_pay", "total_deduction", "net_pay"],
 			filters={
 				"employee": self.employee,
-				"end_date": ["between", [period_start, period_end]],
+				"start_date": ["<=", period_end],
+				"end_date": [">=", period_start],
 				"docstatus": 1,
 			},
 			order_by="end_date",

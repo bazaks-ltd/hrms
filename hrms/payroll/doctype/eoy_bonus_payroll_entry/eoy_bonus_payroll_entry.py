@@ -354,23 +354,19 @@ class EOYBonusPayrollEntry(Document):
             service_days = date_diff(service_end, service_start) + 1
             service_months = service_days / 30.44  # Average days per month
             
-            # Check eligibility
-            min_service = 1
-            eligible = service_months >= min_service
-            
-            if not eligible:
-                emp.eligible = 0
-                emp.eligibility_reason = f"Service period {service_months:.1f} months < required {min_service} months"
-                continue
-                
+            # Anyone who worked in the period gets the bonus on what they earned, however recently
+            # they joined (Premium Care rule): no minimum length of service.
+            eligible = True
+
             # Calculate bonus base from salary slips data
             try:
                 last_slips = frappe.get_all(
                     "Salary Slip",
                     filters={
                         "employee": emp.employee,
-                        "start_date": [">=", self.bonus_period_start],
-                        "end_date": ["<=", self.bonus_period_end],
+                        # any slip that overlaps the period, as in compute_period_emoluments_eoy
+                        "start_date": ["<=", self.bonus_period_end],
+                        "end_date": [">=", self.bonus_period_start],
                         "docstatus": 1,
                     },
                     fields=["name"],
@@ -436,7 +432,7 @@ class EOYBonusPayrollEntry(Document):
             emp.service_months = round(service_months, 1)
             emp.service_days = service_days
             emp.eligible = 1 if eligible else 0
-            emp.eligibility_reason = "Eligible" if eligible else f"Service {service_months:.1f} months < required {min_service}"
+            emp.eligibility_reason = "Eligible"
 
     def get_basic_salary_for_period(self, employee, start_date, end_date):
         """Calculate basic salary total for the period"""
@@ -820,7 +816,7 @@ def get_latest_basic(employee, start_date, end_date):
 		"""SELECT sd.amount FROM `tabSalary Slip` ss
 		   JOIN `tabSalary Detail` sd ON sd.parent = ss.name AND sd.parentfield = 'earnings'
 		   WHERE ss.employee = %s AND ss.docstatus = 1 AND IFNULL(ss.is_thirteenth_month, 0) = 0
-		     AND ss.start_date >= %s AND ss.end_date <= %s
+		     AND ss.end_date >= %s AND ss.start_date <= %s
 		     AND sd.salary_component = 'Basic' AND sd.amount > 0
 		   ORDER BY ss.end_date DESC LIMIT 1""",
 		(employee, start_date, end_date),
