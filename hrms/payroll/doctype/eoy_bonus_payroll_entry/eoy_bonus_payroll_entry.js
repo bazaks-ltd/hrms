@@ -166,10 +166,23 @@ frappe.ui.form.on("EOY Bonus Payroll Entry", {
 				return;
 			}
 			frm.add_custom_button(__("View Journal Entry"), () => open_je(s.accrual));
-			if (s.payment) {
-				frm.add_custom_button(__("View Bank Entry"), () => open_je(s.payment));
-			} else if (s.accrual.docstatus === 1) {
-				frm.add_custom_button(__("Make Bank Entry"), () => make_bank_entry(frm)).addClass("btn-primary");
+			const payments = s.payments || [];
+			if (payments.length === 1) {
+				frm.add_custom_button(__("View Bank Entry"), () => open_je(payments[0]));
+			} else if (payments.length) {
+				frm.add_custom_button(__("View Bank Entries ({0})", [payments.length]), () =>
+					frappe.set_route("List", "Journal Entry", { user_remark: ["like", `EOY payment ${frm.doc.name}:%`] })
+				);
+			}
+			const any_submitted = payments.some((p) => p.docstatus === 1);
+			if (s.accrual.docstatus === 1 && !any_submitted) {
+				frm.add_custom_button(
+					s.cheque_slips ? __("Cheque Payments ({0})", [s.cheque_slips]) : __("Cheque Payments"),
+					() => cheque_payments_dialog(frm)
+				);
+				frm.add_custom_button(payments.length ? __("Remake Bank Entries") : __("Make Bank Entry"), () =>
+					make_bank_entry(frm, payments)
+				).addClass("btn-primary");
 			}
 		});
 	},
@@ -423,7 +436,8 @@ const submit_salary_slip = function (frm) {
 	);
 };
 
-let make_bank_entry = function (frm) {
+let make_bank_entry = function (frm, payments) {
+	const drafts = (payments || []).filter((p) => p.docstatus === 0);
 	frappe.prompt(
 		[
 			{
@@ -435,14 +449,136 @@ let make_bank_entry = function (frm) {
 				default: frm.doc.payment_account,
 				get_query: () => ({ filters: { company: frm.doc.company, account_type: "Bank", is_group: 0 } }),
 			},
+			{
+				fieldtype: "HTML",
+				options: `<p class="text-muted small">${__(
+					"Slips marked as cheque in Cheque Payments get one Bank Entry each, with their cheque number. All other slips are paid together in one bank transfer entry."
+				)}${
+					drafts.length
+						? "<br><b>" + __("The draft bank entries already made ({0}) will be replaced.", [drafts.map((d) => d.name).join(", ")]) + "</b>"
+						: ""
+				}</p>`,
+			},
 		],
 		(v) => {
-			frm.call({ doc: frm.doc, method: "make_bank_entry", args: { bank_account: v.bank_account }, freeze: true, freeze_message: __("Creating Bank Entry...") })
-				.then(({ message }) => message && frappe.set_route("Form", "Journal Entry", message));
+			frm.call({ doc: frm.doc, method: "make_bank_entry", args: { bank_account: v.bank_account }, freeze: true, freeze_message: __("Creating Bank Entries...") })
+				.then(({ message }) => {
+					if (!message || !message.length) return;
+					if (message.length === 1) frappe.set_route("Form", "Journal Entry", message[0]);
+					else frm.reload_doc();
+				});
 		},
-		__("Make Bank Entry"),
+		drafts.length ? __("Remake Bank Entries") : __("Make Bank Entry"),
 		__("Create")
 	);
+};
+
+let cheque_payments_dialog = function (frm) {
+	frm.call("get_cheque_slips").then(({ message }) => {
+		if (!message) return;
+		const slips = message.slips || [];
+		const editable = cint(message.editable);
+		// Staff with no bank account on file are ticked by default the first time (nothing marked yet).
+		const nothing_marked = !slips.some((s) => cint(s.is_cheque));
+		slips.forEach((s) => {
+			s._cheque = cint(s.is_cheque) || (nothing_marked && !s.bank_ac_no) ? 1 : 0;
+			s._no = s.payment_reference_no || "";
+		});
+		slips.sort((a, b) => b._cheque - a._cheque || (a.employee_name || "").localeCompare(b.employee_name || ""));
+
+		const d = new frappe.ui.Dialog({
+			title: __("Cheque Payments"),
+			size: "extra-large",
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "intro",
+					options: `<p class="text-muted">${__(
+						"Tick the staff paid by cheque and type each cheque number. Make Bank Entry then creates one Bank Entry per cheque; everyone else is paid by bank transfer."
+					)}${nothing_marked ? " " + __("Staff with no bank account on file are ticked for you.") : ""}</p>`,
+				},
+				{ fieldtype: "Data", fieldname: "search", label: __("Search staff"), placeholder: __("Name or employee ID") },
+				{ fieldtype: "HTML", fieldname: "table" },
+			],
+			primary_action_label: editable ? __("Save") : null,
+			primary_action: editable
+				? () => {
+						const rows = slips.map((s) => ({ salary_slip: s.name, is_cheque: s._cheque, cheque_no: s._no }));
+						const missing = slips.filter((s) => s._cheque && !String(s._no).trim());
+						const save = () =>
+							frm
+								.call({ doc: frm.doc, method: "set_cheque_details", args: { rows }, freeze: true })
+								.then(() => {
+									d.hide();
+									frappe.show_alert({ message: __("Cheque details saved"), indicator: "green" });
+									frm.refresh();
+								});
+						if (missing.length) {
+							frappe.confirm(
+								__("{0} cheque slips have no cheque number yet. Save anyway? You can add them later.", [missing.length]),
+								save
+							);
+						} else {
+							save();
+						}
+				  }
+				: null,
+		});
+
+		const esc = frappe.utils.escape_html;
+		const $table = $(`<div style="max-height: 60vh; overflow-y: auto;">
+			<table class="table table-sm table-bordered" style="margin: 0;">
+				<thead style="position: sticky; top: 0; background: var(--card-bg);">
+					<tr>
+						<th style="width: 70px;">${__("Cheque")}</th>
+						<th>${__("Staff")}</th>
+						<th>${__("Bank account")}</th>
+						<th class="text-right">${__("Net pay")}</th>
+						<th style="width: 200px;">${__("Cheque No")}</th>
+					</tr>
+				</thead>
+				<tbody></tbody>
+			</table>
+			<p class="text-muted small cheque-summary" style="margin-top: 8px;"></p>
+		</div>`);
+		const $body = $table.find("tbody");
+		const summary = () => {
+			const ch = slips.filter((s) => s._cheque);
+			const total = ch.reduce((t, s) => t + flt(s.net_pay), 0);
+			$table.find(".cheque-summary").text(
+				__("{0} by cheque ({1}), {2} by bank transfer", [ch.length, format_currency(total), slips.length - ch.length])
+			);
+		};
+		slips.forEach((s, i) => {
+			const $tr = $(`<tr data-i="${i}">
+				<td class="text-center"><input type="checkbox" class="cheque-tick" ${s._cheque ? "checked" : ""} ${editable ? "" : "disabled"}></td>
+				<td>${esc(s.employee_name || "")}<br><span class="text-muted small">${esc(s.employee)} · ${esc(s.name)}</span></td>
+				<td>${s.bank_ac_no ? esc(s.bank_ac_no) : `<span class="text-danger">${__("None")}</span>`}</td>
+				<td class="text-right">${format_currency(s.net_pay)}</td>
+				<td><input type="text" class="form-control input-xs cheque-no" value="${esc(s._no)}" ${s._cheque && editable ? "" : "disabled"}></td>
+			</tr>`);
+			s._search = `${s.employee_name || ""} ${s.employee} ${s.name}`.toLowerCase();
+			$body.append($tr);
+		});
+		$body.on("change", ".cheque-tick", function () {
+			const s = slips[$(this).closest("tr").data("i")];
+			s._cheque = this.checked ? 1 : 0;
+			$(this).closest("tr").find(".cheque-no").prop("disabled", !s._cheque);
+			summary();
+		});
+		$body.on("input", ".cheque-no", function () {
+			slips[$(this).closest("tr").data("i")]._no = this.value;
+		});
+		d.fields_dict.table.$wrapper.append($table);
+		d.fields_dict.search.$input.on("input", function () {
+			const q = (this.value || "").toLowerCase().trim();
+			$body.find("tr").each(function () {
+				$(this).toggle(!q || slips[$(this).data("i")]._search.includes(q));
+			});
+		});
+		summary();
+		d.show();
+	});
 };
 
 let render_employee_attendance = function (frm, data) {

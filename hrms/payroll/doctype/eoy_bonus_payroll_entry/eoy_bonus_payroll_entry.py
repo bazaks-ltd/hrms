@@ -617,9 +617,91 @@ class EOYBonusPayrollEntry(Document):
             "draft_slips": len(self._eoy_slips(0)),
             "submitted_slips": len(self._eoy_slips(1)),
             "accrual": self._eoy_journal("accrual"),
-            "payment": self._eoy_journal("payment"),
+            "payments": self._eoy_payments(),
+            "cheque_slips": frappe.db.count(
+                "Salary Slip",
+                {"eoy_bonus_payroll_entry": self.name, "docstatus": 1, "mode_of_payment": self.CHEQUE_MODE},
+            ),
             "booked_by_hand": self._booked_by_hand(),
         }
+
+    # ---- paying the bonus: bank transfer (one bulk entry) or cheque (one entry per slip) ----
+
+    CHEQUE_MODE = "Cheque"
+
+    def _eoy_payments(self):
+        """All payment Journal Entries of this run that are not cancelled (drafts first)."""
+        return frappe.get_all(
+            "Journal Entry",
+            filters={"user_remark": ("like", f"EOY payment {self.name}:%"), "docstatus": ("<", 2)},
+            fields=["name", "docstatus", "cheque_no", "total_debit"],
+            order_by="docstatus asc, name asc",
+        )
+
+    def _check_payment_editable(self):
+        submitted = [p.name for p in self._eoy_payments() if p.docstatus == 1]
+        if submitted:
+            frappe.throw(
+                _("Bank entries are already submitted ({0}). Cancel them first to change how the bonus is paid.").format(
+                    ", ".join(submitted)
+                )
+            )
+
+    @frappe.whitelist()
+    def get_cheque_slips(self):
+        """Submitted slips with how each one is paid, for the Cheque Payments dialog."""
+        self.check_permission("read")
+        slips = frappe.db.sql(
+            """
+            select ss.name, ss.employee, ss.employee_name, ss.net_pay, ss.mode_of_payment,
+                ss.payment_reference_no, ifnull(emp.bank_ac_no, '') as bank_ac_no
+            from `tabSalary Slip` ss left join `tabEmployee` emp on emp.name = ss.employee
+            where ss.eoy_bonus_payroll_entry = %s and ss.docstatus = 1
+            order by ss.employee_name
+            """,
+            self.name,
+            as_dict=True,
+        )
+        for slip in slips:
+            slip.is_cheque = cint(slip.mode_of_payment == self.CHEQUE_MODE)
+        return {
+            "slips": slips,
+            "editable": cint(not any(p.docstatus == 1 for p in self._eoy_payments())),
+        }
+
+    @frappe.whitelist()
+    def set_cheque_details(self, rows):
+        """rows: [{salary_slip, is_cheque, cheque_no}]. Cheque slips get Mode of Payment 'Cheque' and
+        their cheque number; the others go back to bank transfer."""
+        self.check_permission("write")
+        frappe.has_permission("Journal Entry", "create", throw=True)
+        self._check_payment_editable()
+        if not frappe.db.exists("Mode of Payment", self.CHEQUE_MODE):
+            frappe.throw(_("Mode of Payment '{0}' does not exist").format(self.CHEQUE_MODE))
+        rows = frappe.parse_json(rows) if isinstance(rows, str) else rows
+        own = set(self._eoy_slips(1))
+        seen = {}
+        for row in rows or []:
+            row = frappe._dict(row)
+            if row.salary_slip not in own:
+                frappe.throw(_("Salary Slip {0} is not a submitted slip of this bonus run").format(row.salary_slip))
+            cheque_no = (row.cheque_no or "").strip() or None
+            if cint(row.is_cheque) and cheque_no:
+                if cheque_no in seen:
+                    frappe.throw(
+                        _("Cheque number {0} is used twice ({1} and {2})").format(cheque_no, seen[cheque_no], row.salary_slip)
+                    )
+                seen[cheque_no] = row.salary_slip
+            frappe.db.set_value(
+                "Salary Slip",
+                row.salary_slip,
+                {
+                    "mode_of_payment": self.CHEQUE_MODE if cint(row.is_cheque) else None,
+                    "payment_reference_no": cheque_no if cint(row.is_cheque) else None,
+                },
+                update_modified=False,
+            )
+        return {"cheques": len([r for r in rows or [] if cint(frappe._dict(r).is_cheque)])}
 
     def _eoy_totals(self):
         slips = self._eoy_slips(1)
@@ -710,35 +792,85 @@ class EOYBonusPayrollEntry(Document):
 
     @frappe.whitelist()
     def make_bank_entry(self, bank_account=None):
-        """Pay the bonus (draft): Dr Salary Control / Cr bank."""
+        """Pay the bonus (drafts, for Accounts to check and submit), like the normal payroll:
+        one Bank Entry for all bank-transfer slips (Dr Salary Control / Cr bank) and one Bank Entry
+        per cheque slip, carrying that slip's cheque number. Draft payment entries made earlier
+        from this run are replaced."""
         self.check_permission("read")
         frappe.has_permission("Journal Entry", "create", throw=True)
         accrual = self._eoy_journal("accrual")
         if not accrual or accrual.docstatus != 1:
             frappe.throw(_("Submit the bonus journal entry first"))
-        existing = self._eoy_journal("payment")
-        if existing:
-            frappe.throw(_("The bank entry already exists: {0}").format(existing.name))
+        self._check_payment_editable()
         bank = frappe.db.get_value("Account", bank_account, ["company", "account_type", "is_group"], as_dict=True)
         if not bank or bank.company != self.company or bank.account_type not in ("Bank", "Cash") or bank.is_group:
             frappe.throw(_("Choose a bank account of {0}").format(self.company))
-        net = self._eoy_totals().net
+        totals = self._eoy_totals()
 
-        je = frappe.new_doc("Journal Entry")
-        je.voucher_type = "Bank Entry"
-        je.company = self.company
-        je.posting_date = self.posting_date
-        je.cheque_no = self.name
-        je.cheque_date = self.posting_date
-        je.user_remark = f"EOY payment {self.name}: end of year bonus paid"
-        je.append(
-            "accounts",
-            {"account": self.payroll_payable_account, "debit_in_account_currency": net, "cost_center": self.cost_center},
+        slips = frappe.get_all(
+            "Salary Slip",
+            filters={"eoy_bonus_payroll_entry": self.name, "docstatus": 1},
+            fields=["name", "employee_name", "net_pay", "mode_of_payment", "payment_reference_no"],
+            order_by="employee_name",
         )
-        je.append("accounts", {"account": bank_account, "credit_in_account_currency": net, "cost_center": self.cost_center})
-        je.insert()
-        frappe.msgprint(_("Draft Bank Entry {0} created. Check it and submit it.").format(je.name))
-        return je.name
+        cheques = [s for s in slips if s.mode_of_payment == self.CHEQUE_MODE and flt(s.net_pay) > 0]
+        missing = [f"{s.employee_name} ({s.name})" for s in cheques if not (s.payment_reference_no or "").strip()]
+        if missing:
+            frappe.throw(
+                _("Enter the cheque number for: {0}").format(", ".join(missing[:10]) + (" ..." if len(missing) > 10 else ""))
+            )
+        numbers = [s.payment_reference_no.strip() for s in cheques]
+        duplicates = sorted({n for n in numbers if numbers.count(n) > 1})
+        if duplicates:
+            frappe.throw(_("These cheque numbers are used more than once: {0}").format(", ".join(duplicates)))
+        cheque_total = flt(sum(flt(s.net_pay) for s in cheques), 2)
+        transfer_total = flt(totals.net - cheque_total, 2)
+
+        replaced = [p.name for p in self._eoy_payments()]
+        for name in replaced:
+            frappe.delete_doc("Journal Entry", name, ignore_permissions=True)
+
+        def bank_entry(amount, cheque_no, remark):
+            je = frappe.new_doc("Journal Entry")
+            je.voucher_type = "Bank Entry"
+            je.company = self.company
+            je.posting_date = self.posting_date
+            je.cheque_no = cheque_no
+            je.cheque_date = self.posting_date
+            je.user_remark = remark
+            je.append(
+                "accounts",
+                {"account": self.payroll_payable_account, "debit_in_account_currency": amount, "cost_center": self.cost_center},
+            )
+            je.append("accounts", {"account": bank_account, "credit_in_account_currency": amount, "cost_center": self.cost_center})
+            je.insert()
+            return je.name
+
+        created = []
+        if transfer_total > 0:
+            created.append(
+                bank_entry(
+                    transfer_total,
+                    self.name,
+                    f"EOY payment {self.name}: end of year bonus paid by bank transfer, {len(slips) - len(cheques)} salary slips",
+                )
+            )
+        for s in cheques:
+            created.append(
+                bank_entry(
+                    flt(s.net_pay, 2),
+                    s.payment_reference_no.strip(),
+                    f"EOY payment {self.name}: end of year bonus paid by cheque {s.payment_reference_no.strip()} to {s.employee_name} ({s.name})",
+                )
+            )
+
+        message = _("{0} draft Bank Entries created ({1} by cheque). Check them and submit them.").format(
+            len(created), len(cheques)
+        )
+        if replaced:
+            message += "<br>" + _("Replaced earlier drafts: {0}").format(", ".join(replaced))
+        frappe.msgprint(message)
+        return created
 
     @frappe.whitelist()
     def submit_salary_slips(self):
