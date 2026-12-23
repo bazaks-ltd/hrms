@@ -259,3 +259,30 @@ class TestLeaveEncashment(IntegrationTestCase):
 		frappe.db.delete("Additional Salary", {"ref_docname": leave_encashment.name})
 		leave_encashment.cancel()
 		self.assertFalse(frappe.db.exists("Leave Ledger Entry", {"transaction_name": leave_encashment.name}))
+
+	@set_holiday_list("_Test Leave Encashment", "_Test Company")
+	def test_amount_from_current_salary_when_structure_has_no_rate(self):
+		frappe.db.set_value(
+			"Salary Structure", "Salary Structure for Encashment", "leave_encashment_amount_per_day", 0
+		)
+		frappe.db.set_value("Employee", self.employee, {"e_basic": 33610, "working_days": "26"})
+
+		leave_encashment = frappe.get_doc(
+			dict(
+				doctype="Leave Encashment",
+				employee=self.employee,
+				leave_type="_Test Leave Type Encashment",
+				leave_period=self.leave_period.name,
+				encashment_date=self.leave_period.to_date,
+				encashment_days=4,
+				based_on_previous_salary=0,
+				currency="INR",
+			)
+		).insert()
+		self.assertAlmostEqual(leave_encashment.encashment_amount, 33610 / 26 * 4, places=2)
+
+		# no basic salary: amount stays 0 and submission is refused
+		frappe.db.set_value("Employee", self.employee, "e_basic", 0)
+		leave_encashment.save()
+		self.assertEqual(leave_encashment.encashment_amount, 0)
+		self.assertRaises(frappe.ValidationError, leave_encashment.submit)

@@ -34,6 +34,13 @@ class LeaveEncashment(Document):
 
 	def before_submit(self):
 		if self.encashment_amount <= 0:
+			if self.encashment_days > 0 and not self.based_on_previous_salary:
+				frappe.throw(
+					_(
+						"Encashment amount is 0 for Employee {0}. Set Basic Salary and Working Days on the "
+						"Employee, or Leave Encashment Amount Per Day on the Salary Structure."
+					).format(self.employee)
+				)
 			frappe.throw(_("You can only submit Leave Encashment for a valid encashment amount"))
 
 	def on_submit(self):
@@ -168,7 +175,22 @@ class LeaveEncashment(Document):
 		per_day_encashment = frappe.db.get_value(
 			"Salary Structure", self._salary_structure, "leave_encashment_amount_per_day"
 		)
-		self.encashment_amount = self.encashment_days * per_day_encashment if per_day_encashment > 0 else 0
+		per_day_encashment = flt(per_day_encashment)
+		if per_day_encashment <= 0:
+			per_day_encashment = self._get_per_day_from_current_salary()
+
+		self.encashment_amount = flt(self.encashment_days) * per_day_encashment
+
+	def _get_per_day_from_current_salary(self):
+		"""Employee's current basic salary / Employee Working Days, used when the Salary Structure has no rate."""
+		basic_salary, working_days = frappe.db.get_value(
+			"Employee", self.employee, ["e_basic", "working_days"]
+		)
+		basic_salary, working_days = flt(basic_salary), flt(working_days)
+		if basic_salary <= 0 or working_days <= 0:
+			return 0
+
+		return basic_salary / working_days
 
 	def _get_latest_salary_history_for_employee(self):
 		"""Get latest Salary History for employee on or before encashment date.
