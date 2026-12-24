@@ -479,6 +479,7 @@ frappe.ui.form.on("Payroll Entry", {
 		if (!$button.length) {
 			return;
 		}
+		const $cheque_button = $wrap.find(".payroll-set-selected-cheque-btn");
 		const $count = $wrap.find(".payroll-selected-count");
 		const $select_all = $wrap.find(".payroll-select-all");
 
@@ -496,6 +497,7 @@ frappe.ui.form.on("Payroll Entry", {
 			const $visible = $wrap.find("tr.payroll-payslip-row:visible .payroll-select-slip");
 			$count.text(__("{0} selected", [selected]));
 			$button.prop("disabled", !selected);
+			$cheque_button.prop("disabled", !selected);
 			$select_all.prop(
 				"checked",
 				$visible.length > 0 && $visible.filter(":checked").length === $visible.length
@@ -512,6 +514,34 @@ frappe.ui.form.on("Payroll Entry", {
 			update_selection();
 		});
 
+		function set_mode_of_payment(salary_slips, mode_of_payment) {
+			frappe.call({
+				doc: frm.doc,
+				method: "set_selected_salary_slip_mode_of_payment",
+				args: { salary_slips: salary_slips, mode_of_payment: mode_of_payment },
+				freeze: true,
+				callback: function (r) {
+					if (r.message) {
+						frappe.show_alert({
+							message: __("Mode of Payment set to {0} on {1} payslip(s)", [
+								r.message.mode_of_payment,
+								r.message.count,
+							]),
+							indicator: "green",
+						});
+					}
+					frm.events.reload_keeping_payslips_state(frm);
+				},
+			});
+		}
+
+		$cheque_button.off("click").on("click", function () {
+			const salary_slips = selected_slips();
+			if (salary_slips.length) {
+				set_mode_of_payment(salary_slips, $(this).data("mode-of-payment"));
+			}
+		});
+
 		$button.off("click").on("click", function () {
 			const salary_slips = selected_slips();
 			if (!salary_slips.length) {
@@ -521,24 +551,7 @@ frappe.ui.form.on("Payroll Entry", {
 				frm,
 				null,
 				function (mode_of_payment) {
-					frappe.call({
-						doc: frm.doc,
-						method: "set_selected_salary_slip_mode_of_payment",
-						args: { salary_slips: salary_slips, mode_of_payment: mode_of_payment },
-						freeze: true,
-						callback: function (r) {
-							if (r.message) {
-								frappe.show_alert({
-									message: __("Mode of Payment set to {0} on {1} payslip(s)", [
-										r.message.mode_of_payment,
-										r.message.count,
-									]),
-									indicator: "green",
-								});
-							}
-							frm.events.reload_keeping_payslips_state(frm);
-						},
-					});
+					set_mode_of_payment(salary_slips, mode_of_payment);
 				},
 				__("Change Mode of Payment for {0} Selected Payslip(s)", [salary_slips.length])
 			);

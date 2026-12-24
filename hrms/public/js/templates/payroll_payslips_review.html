@@ -59,7 +59,7 @@
 			</div>
 		</div>
 		<div class="btn-group">
-			{% if can_edit_mode_of_payment && cheque_payment_account && !submitted_bank %}
+			{% if can_edit_mode_of_payment && cheque_payment_account && cheque_payment_account !== payment_account && !submitted_bank %}
 			<button type="button" class="btn btn-xs btn-default payroll-use-cheque-btn">
 				{{ __("Use Cheque Account") }}
 			</button>
@@ -107,6 +107,12 @@
 			<button type="button" class="btn btn-xs btn-default payroll-change-selected-mop-btn" disabled>
 				{{ __("Change Mode of Payment for Selected") }}
 			</button>
+			{% if cheque_mode_of_payment %}
+			<button type="button" class="btn btn-xs btn-default payroll-set-selected-cheque-btn"
+				data-mode-of-payment="{{ cheque_mode_of_payment }}" disabled>
+				{{ __("Set Selected to Cheque") }}
+			</button>
+			{% } %}
 		</div>
 		{% } %}
 	</div>

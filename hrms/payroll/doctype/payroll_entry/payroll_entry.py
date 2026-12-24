@@ -1425,6 +1425,7 @@ class PayrollEntry(Document):
 		)
 		draft_count = 0
 		modes_of_payment = list(self.get_modes_of_payment_for_payment_account())
+		cheque_mode_of_payment = next(filter(self.is_cheque_mode, modes_of_payment), None)
 		seen_modes = set(modes_of_payment)
 		for slip in slips:
 			if cint(slip.docstatus) == 0:
@@ -1441,6 +1442,7 @@ class PayrollEntry(Document):
 			"cheque_payment_account": self.cheque_payment_account,
 			"bank_entry_reference_no": self.bank_entry_reference_no,
 			"modes_of_payment": modes_of_payment,
+			"cheque_mode_of_payment": cheque_mode_of_payment,
 			"payslips_reviewed": cint(self.payslips_reviewed),
 			"draft_count": draft_count,
 			"status": self.status,
